@@ -28,6 +28,7 @@ POMODORO_WORK = 25 * 60 * 1000
 POMODORO_BREAK = 5 * 60 * 1000
 GREETING_CHECK = 60 * 1000
 KNOWLEDGE_INTERVAL = 30 * 60 * 1000
+LATE_NIGHT_NAG_INTERVAL = 30 * 60 * 1000
 
 TODAY_MD = r'C:\Projects\_朝廷\today.md'
 
@@ -106,8 +107,11 @@ class FocusStats:
     def _load(self):
         if os.path.exists(STATS_FILE):
             with open(STATS_FILE, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        return {'sessions': []}
+                data = json.load(f)
+                if 'launch_dates' not in data:
+                    data['launch_dates'] = []
+                return data
+        return {'sessions': [], 'launch_dates': []}
 
     def _save(self):
         with open(STATS_FILE, 'w', encoding='utf-8') as f:
@@ -150,6 +154,30 @@ class FocusStats:
                 streak += 1
                 check = date.fromisoformat(d)
                 check = date.fromordinal(check.toordinal() - 1)
+            elif d < check.isoformat():
+                break
+        return streak
+
+    def record_launch(self):
+        today = date.today().isoformat()
+        if today not in self.data['launch_dates']:
+            self.data['launch_dates'].append(today)
+            self._save()
+            return True
+        return False
+
+    def launch_streak(self):
+        dates = sorted(set(self.data['launch_dates']), reverse=True)
+        if not dates:
+            return 0
+        streak = 0
+        check = date.today()
+        for d in dates:
+            if d == check.isoformat():
+                streak += 1
+                check = date.fromordinal(
+                    date.fromisoformat(d).toordinal() - 1,
+                )
             elif d < check.isoformat():
                 break
         return streak
@@ -220,6 +248,7 @@ class DesktopPet:
 
         self.bubble_items = []
         self.bubble_hide_timer = None
+        self._bubble_extra = 0
 
         self.sleep_timer = None
         self.idle_read_timer = None
@@ -242,12 +271,16 @@ class DesktopPet:
             )
         self.chat_history = [{'role': 'system', 'content': KEKE_SYSTEM}]
 
+        self.late_night_timer = None
+
         self._build_menu()
         self._setup_tray()
         self._animate()
         self._greeting_check()
         self._do_greeting()
         self._schedule_knowledge()
+        self._daily_checkin()
+        self._late_night_check()
         self.root.mainloop()
 
     def _load_frames(self, prefix):
@@ -608,6 +641,54 @@ class DesktopPet:
             self.last_greeting_hour = h
             self._show_bubble(msg, 8000)
 
+    # --- daily check-in ---
+
+    def _daily_checkin(self):
+        is_new = self.focus_stats.record_launch()
+        if not is_new:
+            return
+        streak = self.focus_stats.launch_streak()
+        if streak <= 1:
+            return
+        msgs = [
+            f'连续第 {streak} 天见面了！',
+            f'打卡 {streak} 天~ 继续保持！',
+            f'第 {streak} 天，我们的默契又深了一点',
+        ]
+        self.root.after(3000, lambda: self._show_bubble(
+            random.choice(msgs), 8000,
+        ))
+
+    # --- late night nag ---
+
+    def _late_night_check(self):
+        h = datetime.now().hour
+        if 23 <= h or h < 5:
+            self._late_night_nag()
+        self.root.after(60 * 1000, self._late_night_check)
+
+    def _late_night_nag(self):
+        if self.late_night_timer:
+            return
+        msgs = [
+            '真的很晚了…明天再搞吧',
+            '我的眼睛都睁不开了，你呢？',
+            '拳击手不熬夜的，快去睡',
+            '月亮都困了，你还不睡？',
+            '再不睡我要自己关灯了哦',
+            '深夜写的代码明天大概率要删…',
+        ]
+        self._show_bubble(random.choice(msgs), 10000)
+        self.late_night_timer = self.root.after(
+            LATE_NIGHT_NAG_INTERVAL, self._late_night_nag_repeat,
+        )
+
+    def _late_night_nag_repeat(self):
+        self.late_night_timer = None
+        h = datetime.now().hour
+        if 23 <= h or h < 5:
+            self._late_night_nag()
+
     # --- bubble ---
 
     def _round_rect(self, x1, y1, x2, y2, r):
@@ -626,17 +707,35 @@ class DesktopPet:
 
     def _show_bubble(self, text, duration=5000):
         self._hide_bubble()
-        bx = WIN_W // 2
-        by = BUBBLE_MARGIN // 2
         pad_x, pad_y = 14, 8
+        max_text_w = WIN_W - pad_x * 2
+        arrow_h = 8
 
         temp = self.canvas.create_text(
             0, 0, text=text, font=('Microsoft YaHei', 10),
+            width=max_text_w,
         )
         bbox = self.canvas.bbox(temp)
         self.canvas.delete(temp)
         tw = bbox[2] - bbox[0]
         th = bbox[3] - bbox[1]
+
+        bubble_h = th + pad_y * 2
+        needed = bubble_h + arrow_h + 4
+        extra = max(0, needed - BUBBLE_MARGIN)
+
+        if extra > 0:
+            new_h = WIN_H + extra
+            x = self.root.winfo_x()
+            y = self.root.winfo_y() - extra
+            self.root.geometry(f'{WIN_W}x{new_h}+{x}+{y}')
+            self.canvas.config(height=new_h)
+            self.canvas.move(self.sprite, 0, extra)
+        self._bubble_extra = extra
+
+        margin = BUBBLE_MARGIN + extra
+        bx = WIN_W // 2
+        by = margin // 2
 
         rx1 = bx - tw // 2 - pad_x
         ry1 = by - th // 2 - pad_y
@@ -644,7 +743,7 @@ class DesktopPet:
         ry2 = by + th // 2 + pad_y
 
         arrow = self.canvas.create_polygon(
-            bx - 6, ry2, bx + 6, ry2, bx, ry2 + 8,
+            bx - 6, ry2, bx + 6, ry2, bx, ry2 + arrow_h,
             fill=BUBBLE_BG, outline=BUBBLE_BORDER, width=1.5,
         )
         arrow_cover = self.canvas.create_line(
@@ -655,6 +754,7 @@ class DesktopPet:
         txt = self.canvas.create_text(
             bx, by, text=text,
             font=('Microsoft YaHei', 10), fill='#5D4037',
+            width=max_text_w,
         )
 
         self.bubble_items = [arrow, bg, arrow_cover, txt]
@@ -669,6 +769,13 @@ class DesktopPet:
         for item in self.bubble_items:
             self.canvas.delete(item)
         self.bubble_items = []
+        if self._bubble_extra > 0:
+            self.canvas.move(self.sprite, 0, -self._bubble_extra)
+            x = self.root.winfo_x()
+            y = self.root.winfo_y() + self._bubble_extra
+            self.root.geometry(f'{WIN_W}x{WIN_H}+{x}+{y}')
+            self.canvas.config(height=WIN_H)
+            self._bubble_extra = 0
 
     # --- today.md todo ---
 

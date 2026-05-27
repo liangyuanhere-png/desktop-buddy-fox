@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<style>
+  * { margin: 0; padding: 0; }
+  html, body {
+    overflow: hidden;
+    background: transparent;
+    width: 200px;
+    height: 200px;
+    user-select: none;
+    -webkit-app-region: no-drag;
+  }
+  #pet {
+    width: 150px;
+    height: 150px;
+    object-fit: contain;
+    position: absolute;
+    bottom: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    cursor: grab;
+    image-rendering: auto;
+  }
+  #pet.dragging {
+    cursor: grabbing;
+  }
+</style>
+</head>
+<body>
+<img id="pet" src="idle-1.png" />
+<script>
+  const pet = document.getElementById('pet');
+  const FRAME_COUNT = 12;
+  const FPS = 6;
+  let currentFrame = 1;
+  let direction = 1; // 1 = forward, -1 = backward (ping-pong)
+
+  setInterval(() => {
+    currentFrame += direction;
+    if (currentFrame >= FRAME_COUNT) {
+      currentFrame = FRAME_COUNT;
+      direction = -1;
+    } else if (currentFrame <= 1) {
+      currentFrame = 1;
+      direction = 1;
+    }
+    pet.src = `idle-${currentFrame}.png`;
+  }, 1000 / FPS);
+
+  // Drag support
+  let isDragging = false;
+  let lastX, lastY;
+
+  pet.addEventListener('mousedown', (e) => {
+    isDragging = true;
+    lastX = e.screenX;
+    lastY = e.screenY;
+    pet.classList.add('dragging');
+  });
+
+  document.addEventListener('mousemove', (e) => {
+    if (!isDragging) return;
+    const dx = e.screenX - lastX;
+    const dy = e.screenY - lastY;
+    lastX = e.screenX;
+    lastY = e.screenY;
+    window.electronAPI.drag(dx, dy);
+  });
+
+  document.addEventListener('mouseup', () => {
+    isDragging = false;
+    pet.classList.remove('dragging');
+  });
+</script>
+</body>
+</html>

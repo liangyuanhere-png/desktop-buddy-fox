@@ -1,0 +1,7 @@
+node_modules/
+config.json
+focus_stats.json
+err.log
+_debug_*.png
+__pycache__/
+*.pyc

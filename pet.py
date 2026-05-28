@@ -39,12 +39,25 @@ STATE_SLEEP_TO_IDLE = 'sleep_to_idle'
 STATE_IDLE_TO_READ = 'idle_to_read'
 STATE_READ = 'read'
 STATE_WORK = 'work'
+STATE_IDLE_TO_TAIL = 'idle_to_tail'
+STATE_TAIL = 'tail'
 STATE_CLICK1 = 'click1'
 STATE_THROW1 = 'throw1'
 
 BUBBLE_BG = '#FFF8F0'
 BUBBLE_BORDER = '#E8A87C'
 BUBBLE_RADIUS = 12
+BUBBLE_MAX_W = 200
+
+PLAYABLE_ACTIONS = [
+    (STATE_IDLE, '发呆'),
+    (STATE_SLEEP, '睡觉'),
+    (STATE_READ, '看书'),
+    (STATE_WORK, '工作'),
+    (STATE_TAIL, '甩尾巴'),
+    (STATE_CLICK1, '点击反应'),
+    (STATE_THROW1, '被丢'),
+]
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATS_FILE = os.path.join(BASE_DIR, 'focus_stats.json')
@@ -213,6 +226,8 @@ class DesktopPet:
             STATE_IDLE_TO_READ: self._load_frames('idle_to_read'),
             STATE_READ: self._load_frames('read'),
             STATE_WORK: self._load_frames('work'),
+            STATE_IDLE_TO_TAIL: self._load_frames('idle_to_tail'),
+            STATE_TAIL: self._load_frames('tail'),
             STATE_CLICK1: self._load_frames('click1'),
             STATE_THROW1: self._load_frames('throw1'),
         }
@@ -249,6 +264,8 @@ class DesktopPet:
         self.bubble_items = []
         self.bubble_hide_timer = None
         self._bubble_extra = 0
+        self._bubble_extra_w = 0
+        self._manual_play = False
 
         self.sleep_timer = None
         self.idle_read_timer = None
@@ -355,6 +372,19 @@ class DesktopPet:
         self.frames = self.all_frames[new_state]
         self.frame_index = 0
 
+    def _play_action(self, state):
+        if self.pomo_running:
+            self._toggle_pomodoro()
+        if self.sleep_timer:
+            self.root.after_cancel(self.sleep_timer)
+            self.sleep_timer = None
+        if self.idle_read_timer:
+            self.root.after_cancel(self.idle_read_timer)
+            self.idle_read_timer = None
+        self._hide_bubble()
+        self._manual_play = True
+        self._switch_state(state)
+
     def _reset_sleep_timer(self):
         if self.sleep_timer:
             self.root.after_cancel(self.sleep_timer)
@@ -374,7 +404,8 @@ class DesktopPet:
     def _wake_up(self):
         if self.state in (STATE_IDLE_TO_SLEEP, STATE_SLEEP):
             self._switch_state(STATE_SLEEP_TO_IDLE)
-        elif self.state in (STATE_IDLE_TO_READ, STATE_READ, STATE_WORK):
+        elif self.state in (STATE_IDLE_TO_READ, STATE_READ, STATE_WORK,
+                            STATE_IDLE_TO_TAIL, STATE_TAIL):
             self._switch_state(STATE_IDLE)
         self._reset_sleep_timer()
         self._schedule_idle_read()
@@ -390,7 +421,9 @@ class DesktopPet:
         if self.state == STATE_IDLE and not self.pomo_running:
             if random.random() < 0.4:
                 self.idle_read_cycles = random.randint(2, 4)
-                activity = random.choice([STATE_IDLE_TO_READ, STATE_WORK])
+                activity = random.choice(
+                    [STATE_IDLE_TO_READ, STATE_WORK, STATE_IDLE_TO_TAIL],
+                )
                 self._switch_state(activity)
                 return
         self._schedule_idle_read()
@@ -429,6 +462,13 @@ class DesktopPet:
             label='🍅 开始番茄钟 (25min)',
             command=self._toggle_pomodoro,
         )
+        self.menu.add_separator()
+        action_menu = tk.Menu(self.menu, tearoff=0)
+        for state, label in PLAYABLE_ACTIONS:
+            action_menu.add_command(
+                label=label, command=lambda s=state: self._play_action(s),
+            )
+        self.menu.add_cascade(label='🎬 播放动作', menu=action_menu)
         self.menu.add_separator()
         self.menu.add_command(
             label='🔽 收到托盘', command=self._toggle_visibility,
@@ -708,34 +748,40 @@ class DesktopPet:
     def _show_bubble(self, text, duration=5000):
         self._hide_bubble()
         pad_x, pad_y = 14, 8
-        max_text_w = WIN_W - pad_x * 2
         arrow_h = 8
 
         temp = self.canvas.create_text(
             0, 0, text=text, font=('Microsoft YaHei', 10),
-            width=max_text_w,
+            width=BUBBLE_MAX_W,
         )
         bbox = self.canvas.bbox(temp)
         self.canvas.delete(temp)
         tw = bbox[2] - bbox[0]
         th = bbox[3] - bbox[1]
 
+        bubble_w = tw + pad_x * 2
         bubble_h = th + pad_y * 2
-        needed = bubble_h + arrow_h + 4
-        extra = max(0, needed - BUBBLE_MARGIN)
 
-        if extra > 0:
-            new_h = WIN_H + extra
-            x = self.root.winfo_x()
-            y = self.root.winfo_y() - extra
-            self.root.geometry(f'{WIN_W}x{new_h}+{x}+{y}')
-            self.canvas.config(height=new_h)
-            self.canvas.move(self.sprite, 0, extra)
-        self._bubble_extra = extra
+        extra_w = max(0, bubble_w - WIN_W)
+        extra_left = extra_w // 2
+        needed_h = bubble_h + arrow_h + 4
+        extra_top = max(0, needed_h - BUBBLE_MARGIN)
 
-        margin = BUBBLE_MARGIN + extra
-        bx = WIN_W // 2
-        by = margin // 2
+        new_w = WIN_W + extra_w
+        new_h = WIN_H + extra_top
+        x = self.root.winfo_x() - extra_left
+        y = self.root.winfo_y() - extra_top
+        self.root.geometry(f'{new_w}x{new_h}+{x}+{y}')
+        self.canvas.config(width=new_w, height=new_h)
+        self.canvas.coords(
+            self.sprite, new_w // 2,
+            extra_top + BUBBLE_MARGIN + PET_SIZE // 2,
+        )
+        self._bubble_extra = extra_top
+        self._bubble_extra_w = extra_w
+
+        bx = new_w // 2
+        by = (BUBBLE_MARGIN + extra_top) // 2
 
         rx1 = bx - tw // 2 - pad_x
         ry1 = by - th // 2 - pad_y
@@ -754,7 +800,7 @@ class DesktopPet:
         txt = self.canvas.create_text(
             bx, by, text=text,
             font=('Microsoft YaHei', 10), fill='#5D4037',
-            width=max_text_w,
+            width=BUBBLE_MAX_W,
         )
 
         self.bubble_items = [arrow, bg, arrow_cover, txt]
@@ -769,13 +815,16 @@ class DesktopPet:
         for item in self.bubble_items:
             self.canvas.delete(item)
         self.bubble_items = []
-        if self._bubble_extra > 0:
-            self.canvas.move(self.sprite, 0, -self._bubble_extra)
-            x = self.root.winfo_x()
+        if self._bubble_extra > 0 or self._bubble_extra_w > 0:
+            x = self.root.winfo_x() + self._bubble_extra_w // 2
             y = self.root.winfo_y() + self._bubble_extra
             self.root.geometry(f'{WIN_W}x{WIN_H}+{x}+{y}')
-            self.canvas.config(height=WIN_H)
+            self.canvas.config(width=WIN_W, height=WIN_H)
+            self.canvas.coords(
+                self.sprite, WIN_W // 2, BUBBLE_MARGIN + PET_SIZE // 2,
+            )
             self._bubble_extra = 0
+            self._bubble_extra_w = 0
 
     # --- today.md todo ---
 
@@ -1035,7 +1084,13 @@ class DesktopPet:
     def _animate(self):
         if self.frames and (not self.dragging or self.state == STATE_THROW1):
             self.frame_index += 1
-            if self.state == STATE_IDLE_TO_SLEEP:
+            if self._manual_play:
+                if self.frame_index >= len(self.frames):
+                    self._manual_play = False
+                    self._switch_state(STATE_IDLE)
+                    self._reset_sleep_timer()
+                    self._schedule_idle_read()
+            elif self.state == STATE_IDLE_TO_SLEEP:
                 if self.frame_index >= len(self.frames):
                     self._switch_state(STATE_SLEEP)
             elif self.state == STATE_SLEEP_TO_IDLE:
@@ -1052,6 +1107,16 @@ class DesktopPet:
                     else:
                         self.frame_index = 0
             elif self.state == STATE_READ and not self.pomo_running:
+                if self.frame_index >= len(self.frames):
+                    self.idle_read_cycles -= 1
+                    if self.idle_read_cycles <= 0:
+                        self._finish_idle_read()
+                    else:
+                        self.frame_index = 0
+            elif self.state == STATE_IDLE_TO_TAIL:
+                if self.frame_index >= len(self.frames):
+                    self._switch_state(STATE_TAIL)
+            elif self.state == STATE_TAIL and not self.pomo_running:
                 if self.frame_index >= len(self.frames):
                     self.idle_read_cycles -= 1
                     if self.idle_read_cycles <= 0:
@@ -1075,6 +1140,7 @@ class DesktopPet:
     # --- drag ---
 
     def _on_press(self, event):
+        self._manual_play = False
         self._waking = self.state in (STATE_IDLE_TO_SLEEP, STATE_SLEEP)
         if not self.pomo_running:
             self._wake_up()
